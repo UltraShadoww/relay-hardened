@@ -318,7 +318,7 @@ class HelperBridge(private val ctx: Context) {
 
     private fun launch(): String? {
         if (connected || tryConnect()) return null
-        val err = ShizukuHelper.ensureBound(ctx, 15_000)
+        val err = ShizukuHelper.ensureBound(ctx, 30_000)
         if (err != null) return err
         repeat(25) { if (tryConnect()) return null; Thread.sleep(200) }
         return "helper did not connect"

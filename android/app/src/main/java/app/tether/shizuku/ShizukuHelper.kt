@@ -59,13 +59,18 @@ object ShizukuHelper {
             return "could not bind the helper: ${t.message}"
         }
         latch.await(waitMs, TimeUnit.MILLISECONDS)
-        val s = service() ?: return "the helper service did not start (Shizuku could not launch it)"
+        val s = service() ?: return "the helper service did not start (Shizuku could not launch it). Helper trace: " +
+            (readTrace(ctx).ifBlank { "none: the helper process never ran" })
         val le = runCatching { s.lockError() }.getOrDefault("")
         if (le.isNotEmpty()) { lastSetup = "network lock failed: $le"; return "network lock failed: $le" }
         runCatching { lastSetup = s.setup(ctx.packageName) }.onFailure { lastSetup = "setup failed: ${it.message}" }
         Log.i(TAG, "helper setup: $lastSetup")
         return null
     }
+
+    private fun readTrace(ctx: Context): String = runCatching {
+        java.io.File(ctx.getExternalFilesDir(null), "helper-trace.txt").readText().takeLast(500)
+    }.getOrDefault("")
 
     fun netLockJson(ctx: Context): String? = runCatching { service()?.netLock(ctx.packageName) }.getOrNull()
 }

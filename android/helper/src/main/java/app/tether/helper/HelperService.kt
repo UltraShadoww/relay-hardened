@@ -14,12 +14,18 @@ class HelperService : ITetherHelper.Stub() {
 
     // Fail closed: if the network lock cannot be installed nothing else is started; only lockError() answers, so the app can say why.
     init {
+        Trace.reset()
+        Trace.log("helper process up, uid ${android.os.Process.myUid()}, abi ${android.os.Build.SUPPORTED_ABIS.firstOrNull()}")
         try {
             NetLock.install()
+            Trace.log("network lock installed")
             ShellEnv.init()
+            Trace.log("shell env ready")
             server = HelperMain.Server().also { it.start() }
+            Trace.log("server started")
         } catch (t: Throwable) {
             lockError = "${t.javaClass.simpleName}: ${t.message}"
+            Trace.log("FAILED $lockError")
             server = null
         }
     }

@@ -7,6 +7,10 @@ on:
       tag:
         description: "Release tag, e.g. v1.3.8-hardened.1"
         required: true
+      ios:
+        description: "Also build the iPhone app (slow); tag pushes always do"
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -71,6 +75,7 @@ jobs:
 
   apple:
     name: iPhone app (unsigned)
+    if: github.event_name == 'push' || inputs.ios
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -107,6 +112,7 @@ jobs:
   release:
     name: GitHub Release
     needs: [android, apple]
+    if: ${{ !cancelled() && needs.android.result == 'success' && (needs.apple.result == 'success' || needs.apple.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
