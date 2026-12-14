@@ -15,4 +15,7 @@ interface ITetherHelper {
 
     /** Network-lock status of the service as JSON: seccomp mode, AF_INET probe, deny-list read-back. */
     String netLock(String pkg) = 3;
+
+    /** Empty when the network lock is installed; otherwise why it failed (the service then refuses everything else). */
+    String lockError() = 4;
 }

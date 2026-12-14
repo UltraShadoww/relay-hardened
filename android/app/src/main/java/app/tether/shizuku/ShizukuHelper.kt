@@ -59,7 +59,9 @@ object ShizukuHelper {
             return "could not bind the helper: ${t.message}"
         }
         latch.await(waitMs, TimeUnit.MILLISECONDS)
-        val s = service() ?: return "the helper service did not start (its network lock may have failed)"
+        val s = service() ?: return "the helper service did not start (Shizuku could not launch it)"
+        val le = runCatching { s.lockError() }.getOrDefault("")
+        if (le.isNotEmpty()) { lastSetup = "network lock failed: $le"; return "network lock failed: $le" }
         runCatching { lastSetup = s.setup(ctx.packageName) }.onFailure { lastSetup = "setup failed: ${it.message}" }
         Log.i(TAG, "helper setup: $lastSetup")
         return null

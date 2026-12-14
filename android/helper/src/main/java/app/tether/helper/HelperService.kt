@@ -9,24 +9,36 @@ import kotlin.system.exitProcess
  * if that fails the constructor throws and Shizuku never hands the binder out.
  */
 class HelperService : ITetherHelper.Stub() {
-    private val server: HelperMain.Server
+    private var server: HelperMain.Server? = null
+    private var lockError: String = ""
 
+    // Fail closed: if the network lock cannot be installed nothing else is started; only lockError() answers, so the app can say why.
     init {
-        NetLock.install()
-        ShellEnv.init()
-        server = HelperMain.Server()
-        server.start()
+        try {
+            NetLock.install()
+            ShellEnv.init()
+            server = HelperMain.Server().also { it.start() }
+        } catch (t: Throwable) {
+            lockError = "${t.javaClass.simpleName}: ${t.message}"
+            server = null
+        }
     }
+
+    override fun lockError(): String = lockError
+
+    private fun locked() { check(lockError.isEmpty() && server != null) { "helper disabled: $lockError" } }
 
     override fun destroy() { exitProcess(0) }
 
     override fun openChannel(): ParcelFileDescriptor {
+        locked()
         val pair = ParcelFileDescriptor.createSocketPair()
-        server.attach(Chan(pair[0]))
+        server!!.attach(Chan(pair[0]))
         return pair[1]
     }
 
     override fun setup(pkg: String): String {
+        locked()
         require(Regex("[A-Za-z0-9_.]+").matches(pkg))
         val sb = StringBuilder()
         val perms = mutableListOf("READ_SMS", "RECEIVE_SMS", "SEND_SMS", "READ_CONTACTS", "WRITE_CONTACTS", "READ_CALL_LOG",
@@ -47,6 +59,7 @@ class HelperService : ITetherHelper.Stub() {
     }
 
     override fun netLock(pkg: String): String {
+        if (lockError.isNotEmpty()) return JSONObject().put("uid", android.os.Process.myUid()).put("seccomp", -1).put("inetBlocked", false).put("denied", false).put("error", lockError).toString()
         require(Regex("[A-Za-z0-9_.]+").matches(pkg))
         if (android.os.Build.VERSION.SDK_INT >= 34) denyNetwork(pkg)   // re-asserted on every status read
         val deny = if (android.os.Build.VERSION.SDK_INT >= 34)
