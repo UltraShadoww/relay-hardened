@@ -21,6 +21,12 @@ object ShizukuHelper {
     @Volatile var lastSetup: String? = null; private set
     @Volatile var onChange: (() -> Unit)? = null
 
+    @Volatile private var events = ""
+
+    private fun shizukuInfo(): String = runCatching {
+        "Shizuku api ${Shizuku.getVersion()} patch ${Shizuku.getServerPatchVersion()} uid ${Shizuku.getUid()} ${if (Shizuku.isPreV11()) "pre-v11" else ""}"
+    }.getOrElse { "Shizuku info unavailable: ${it.message}" }
+
     fun service(): ITetherHelper? = svc?.takeIf { it.asBinder().isBinderAlive }
 
     /** Shizuku is installed and running (its binder is here). */
@@ -39,7 +45,9 @@ object ShizukuHelper {
             bindLatch?.countDown()
             onChange?.invoke()
         }
-        override fun onServiceDisconnected(name: ComponentName?) { svc = null; onChange?.invoke() }
+        override fun onServiceDisconnected(name: ComponentName?) { svc = null; events += "disconnected;"; onChange?.invoke() }
+        override fun onNullBinding(name: ComponentName?) { events += "null-binding;"; bindLatch?.countDown() }
+        override fun onBindingDied(name: ComponentName?) { events += "binding-died;"; bindLatch?.countDown() }
     }
 
     private fun args(ctx: Context) = Shizuku.UserServiceArgs(ComponentName(ctx.packageName, HelperService::class.java.name))
@@ -53,13 +61,14 @@ object ShizukuHelper {
         if (!permitted()) return "Shizuku has not granted Tether yet"
         val latch = CountDownLatch(1)
         bindLatch = latch
+        events = ""
         try {
             Shizuku.bindUserService(args(ctx), conn)
         } catch (t: Throwable) {
             return "could not bind the helper: ${t.message}"
         }
         latch.await(waitMs, TimeUnit.MILLISECONDS)
-        val s = service() ?: return "the helper service did not start (Shizuku could not launch it). Helper trace: " +
+        val s = service() ?: return "the helper service did not start (Shizuku could not launch it). ${shizukuInfo()}; events: ${events.ifEmpty { "none" }}; Helper trace: " +
             (readTrace(ctx).ifBlank { "none: the helper process never ran" })
         val le = runCatching { s.lockError() }.getOrDefault("")
         if (le.isNotEmpty()) { lastSetup = "network lock failed: $le"; return "network lock failed: $le" }
