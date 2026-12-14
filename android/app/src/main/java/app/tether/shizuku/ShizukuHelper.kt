@@ -68,35 +68,14 @@ object ShizukuHelper {
             return "could not bind the helper: ${t.message}"
         }
         latch.await(waitMs, TimeUnit.MILLISECONDS)
-        val s = service() ?: return "the helper service did not start (Shizuku could not launch it). ${shizukuInfo()}; events: ${events.ifEmpty { "none" }}; Helper trace: " +
-            (readTrace(ctx).ifBlank { "none: the helper process never ran" }) + "\nSystem log: " + diagLog(ctx)
+        val s = service() ?: return "the helper service did not start (${shizukuInfo()}; events: ${events.ifEmpty { "none" }}). " +
+            "On Tecno/Infinix/Itel phones Shizuku 13.6.0 cannot start any service: use Shizuku 13.5.4."
         val le = runCatching { s.lockError() }.getOrDefault("")
         if (le.isNotEmpty()) { lastSetup = "network lock failed: $le"; return "network lock failed: $le" }
         runCatching { lastSetup = s.setup(ctx.packageName) }.onFailure { lastSetup = "setup failed: ${it.message}" }
         Log.i(TAG, "helper setup: $lastSetup")
         return null
     }
-
-    /** Starts the tiny DiagService through Shizuku and asks it for the relevant system-log lines. */
-    private fun diagLog(ctx: Context): String {
-        val latch = CountDownLatch(1)
-        var b: IBinder? = null
-        val c = object : android.content.ServiceConnection {
-            override fun onServiceConnected(n: ComponentName?, s: IBinder?) { b = s; latch.countDown() }
-            override fun onServiceDisconnected(n: ComponentName?) {}
-        }
-        return try {
-            Shizuku.bindUserService(Shizuku.UserServiceArgs(ComponentName(ctx.packageName, DiagService::class.java.name))
-                .processNameSuffix("diag").daemon(false).debuggable(false).version(1), c)
-            if (!latch.await(15, TimeUnit.SECONDS)) return "the diagnostic service did not start either: Shizuku cannot start any service of this app"
-            val d = android.os.Parcel.obtain(); val rp = android.os.Parcel.obtain()
-            try { b!!.transact(1, d, rp, 0); rp.readException(); rp.readString() ?: "" } finally { d.recycle(); rp.recycle() }
-        } catch (t: Throwable) { "diag error: ${t.message}" }
-    }
-
-    private fun readTrace(ctx: Context): String = runCatching {
-        java.io.File(ctx.getExternalFilesDir(null), "helper-trace.txt").readText().takeLast(500)
-    }.getOrDefault("")
 
     fun netLockJson(ctx: Context): String? = runCatching { service()?.netLock(ctx.packageName) }.getOrNull()
 }

@@ -14,17 +14,12 @@ class HelperService : ITetherHelper.Stub() {
 
     // Fail closed: if the network lock cannot be installed nothing else is started; only lockError() answers, so the app can say why.
     init {
-        Trace.reset()
-        Trace.log("helper process up, uid ${android.os.Process.myUid()}, abi ${android.os.Build.SUPPORTED_ABIS.firstOrNull()}")
         try {
             NetLock.install()
-            Trace.log("network lock installed")
             // ShellEnv starts lazily on first audio use: Shizuku's starter must hand our binder back first.
             server = HelperMain.Server().also { it.start() }
-            Trace.log("server started")
         } catch (t: Throwable) {
             lockError = "${t.javaClass.simpleName}: ${t.message}"
-            Trace.log("FAILED $lockError")
             server = null
         }
     }
@@ -60,21 +55,26 @@ class HelperService : ITetherHelper.Stub() {
 
     private fun denyNetwork(pkg: String): String {
         if (android.os.Build.VERSION.SDK_INT < 34) return "deny-list: needs Android 14+\n"
-        return Exec.run("cmd", "connectivity", "set-package-networking-enabled", "false", pkg)
+        // The per-app rule only bites while firewall chain 3 is on; both are cleared by a reboot, so this runs on every start.
+        val chain = Exec.run("cmd", "connectivity", "set-chain3-enabled", "true")
+        return chain + "\n" + Exec.run("cmd", "connectivity", "set-package-networking-enabled", "false", pkg)
     }
 
     override fun netLock(pkg: String): String {
         if (lockError.isNotEmpty()) return JSONObject().put("uid", android.os.Process.myUid()).put("seccomp", -1).put("inetBlocked", false).put("denied", false).put("error", lockError).toString()
         require(Regex("[A-Za-z0-9_.]+").matches(pkg))
         if (android.os.Build.VERSION.SDK_INT >= 34) denyNetwork(pkg)   // re-asserted on every status read
+        val chainOn = android.os.Build.VERSION.SDK_INT >= 34 &&
+            Exec.run("cmd", "connectivity", "get-chain3-enabled").trim() == "chain:enabled"
         val deny = if (android.os.Build.VERSION.SDK_INT >= 34)
-            Exec.run("cmd", "connectivity", "get-package-networking-enabled", pkg).trim().lowercase() else "n/a"
+            Exec.run("cmd", "connectivity", "get-package-networking-enabled", pkg).trim() else "n/a"
         return JSONObject()
             .put("uid", android.os.Process.myUid())
             .put("seccomp", NetProbe.seccompMode())
             .put("inetBlocked", NetProbe.inetBlocked())
             .put("denyRaw", deny)
-            .put("denied", deny.contains("false"))
+            .put("denied", chainOn && deny == "$pkg:deny")
+            .put("chainOn", chainOn)
             .toString()
     }
 }
