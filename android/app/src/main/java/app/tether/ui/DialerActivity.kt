@@ -24,8 +24,6 @@ import android.widget.Toast
 import app.tether.R
 import app.tether.TetherApp
 import app.tether.core.CallEntry
-import app.tether.data.Ussd
-import app.tether.data.UssdCode
 import app.tether.telecom.CallRegistry
 import app.tether.telecom.CallScreen
 import org.json.JSONObject
@@ -130,22 +128,8 @@ class DialerActivity : Activity() {
         }
         // A carrier code (*123#): sent as a USSD request so its answer shows here, whatever this phone's telephony does
         // with codes dialed as calls.
-        if (UssdCode.valid(n)) { ussd(n, sub); return }
         val err = CallRegistry.dial(this, n, sub)
         if (err != null) Toast.makeText(this, getString(R.string.dial_failed, err), Toast.LENGTH_LONG).show() else number.setText("")
-    }
-
-    private fun ussd(code: String, sub: Int?) {
-        val dialog = AlertDialog.Builder(this).setTitle(code).setMessage(R.string.ussd_waiting)
-            .setPositiveButton(android.R.string.ok, null).show()
-        Thread {
-            val r: JSONObject = Ussd(this).send(code, sub)
-            main.post {
-                if (isFinishing) return@post
-                dialog.setMessage(if (r.optBoolean("ok")) r.optString("text") else getString(R.string.ussd_failed) + "\n" + r.optString("err"))
-            }
-        }.start()
-        number.setText("")
     }
 
     @SuppressLint("MissingPermission")

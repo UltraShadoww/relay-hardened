@@ -17,9 +17,7 @@ import android.view.View
 import android.widget.LinearLayout
 import app.tether.R
 import app.tether.helper.MicPath
-import app.tether.adb.Adb
 import app.tether.link.LinkService
-import app.tether.update.UpdateUi
 
 /**
  * The app's first screen. Until setup is done (or put off with Later) it walks through the steps one at a time: a
@@ -47,7 +45,6 @@ class MainActivity : Screen() {
 
     override fun onResume() {
         super.onResume()
-        updater.maybeCheckDaily()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -64,12 +61,8 @@ class MainActivity : Screen() {
 
     private fun steps(): List<Step> {
         val pm = getSystemService(PowerManager::class.java)
-        val audioStep = if (Build.VERSION.SDK_INT >= 30)
-            Step(R.drawable.ic_ui_wifi, getString(R.string.ui_step_audio_title), getString(R.string.ui_step_audio_body),
-                getString(R.string.ui_step_audio_action), wirelessDebuggingDone(), getString(R.string.ui_step_audio_extra)) { startWirelessDebuggingPairing() }
-        else
-            Step(R.drawable.ic_ui_lan, getString(R.string.ui_step_audio_title), getString(R.string.adb_tcp_howto),
-                getString(R.string.action_enable), tcpDebuggingOn() && Adb.hasSecureSettings(this)) { enableTcpAdb() }
+        val audioStep = Step(R.drawable.ic_ui_wifi, "Shizuku", "Install and start Shizuku, then grant Tether in it. Tether needs it for call audio and the hotspot switch.",
+            "Open setup", app.tether.shizuku.ShizukuHelper.permitted()) { startShizukuSetup() }
         return listOf(
             Step(R.drawable.ic_ui_verified_user, getString(R.string.ui_step_perms_title), getString(R.string.ui_step_perms_body),
                 getString(R.string.ui_allow), missingPerms().isEmpty()) { requestPermissions(missingPerms(), 1) },
@@ -123,9 +116,6 @@ class MainActivity : Screen() {
         if (next == 1 && !app.sims.isDialer()) dialerRequestMessage?.let {
             content.addView(text(getString(it), 12f, R.color.warn), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
-        // Without Wireless debugging (no Wi-Fi), TCP debugging from a computer does the same.
-        if (s.icon == R.drawable.ic_ui_wifi) content.addView(link(getString(R.string.ui_use_tcp)) { enableTcpAdb() },
-            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
 
         spacer(24)
         val list = card()
@@ -212,8 +202,11 @@ class MainActivity : Screen() {
             else -> R.string.ui_mic_out
         }), end = chevron()) { startActivity(Intent(this, SettingsActivity::class.java)) }
         row(more, R.drawable.ic_ui_download, Tone.NEUTRAL, getString(R.string.ui_version, versionName()),
-            UpdateUi.status(this, updater) ?: getString(R.string.ui_updates_tap), end = chevron()) {
+            "Hardened build", end = chevron()) {
             startActivity(Intent(this, SettingsActivity::class.java))
+        }
+        row(more, R.drawable.ic_ui_verified_user, Tone.NEUTRAL, "Network lock", "Checks that this app cannot reach the internet", end = chevron()) {
+            startActivity(Intent(this, NetLockActivity::class.java))
         }
         content.addView(muted(getString(R.string.ui_keep_charging)).apply {
             textAlignment = View.TEXT_ALIGNMENT_CENTER; setPadding(dp(16), dp(8), dp(16), 0)

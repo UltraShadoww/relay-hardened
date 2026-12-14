@@ -13,7 +13,6 @@ import app.tether.helper.LocalMutes
 import app.tether.helper.MicPath
 import app.tether.link.Hub
 import app.tether.telecom.CallRegistry
-import app.tether.update.UpdateUi
 
 /** Settings: bridged calls, the phone's call screen, updates and language. */
 class SettingsActivity : Screen() {
@@ -22,7 +21,6 @@ class SettingsActivity : Screen() {
         topBar(getString(R.string.ui_settings), true)
         microphone()
         uplinkMethod()
-        callAudioFix()
 
         val calls = card()
         row(calls, R.drawable.ic_ui_call, Tone.NEUTRAL, getString(R.string.ui_call_screen), getString(R.string.ui_call_screen_sub),
@@ -30,16 +28,8 @@ class SettingsActivity : Screen() {
                 app.prefs.edit().putBoolean(Hub.PREF_CALL_SCREEN, on).apply()
             })
 
-        // Updates from GitHub Releases (#19): only when asked, or once a day if turned on.
-        val up = card()
-        header(up, getString(R.string.ui_updates))
-        row(up, R.drawable.ic_ui_download, Tone.NEUTRAL, getString(R.string.ui_version, versionName()), UpdateUi.status(this, updater))
-        UpdateUi.button(this, updater)?.let { t ->
-            up.addView(chip(t) { UpdateUi.onTap(this, updater, CallRegistry.active().isNotEmpty()) },
-                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4); bottomMargin = dp(8) })
-        }
-        row(up, null, Tone.NEUTRAL, getString(R.string.ui_daily_check),
-            end = toggle(updater.daily, getString(R.string.ui_daily_check)) { on -> updater.daily = on })
+        val ver = card()
+        row(ver, R.drawable.ic_ui_download, Tone.NEUTRAL, getString(R.string.ui_version, versionName()), "Hardened build: no updater, no network")
 
         val lang = card()
         header(lang, getString(R.string.ui_language))
@@ -157,64 +147,6 @@ class SettingsActivity : Screen() {
         if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return
         row(c, null, Tone.NEUTRAL, getString(R.string.ui_callfwd_switch), getString(R.string.ui_callfwd_switch_sub),
             end = toggle(app.hub.audio.callFwdAllowed, getString(R.string.ui_callfwd_switch)) { on -> app.hub.audio.setCallFwdAllowed(on) })
-    }
-
-    @Volatile private var moduleAsked = false
-    @Volatile private var moduleBusy = false
-
-    /**
-     * The call-audio Magisk module (helper MagiskModule) on a phone whose audio configuration wires no route for the
-     * client's voice into calls: install it (then restart), or remove it. Shown only where the helper reports it needed
-     * or installed; its state is asked once per visit.
-     */
-    private fun callAudioFix() {
-        val h = app.hub.helper
-        if (!moduleAsked && h.connected) { moduleAsked = true; Thread { h.module("state"); main.post { if (!isFinishing) render() } }.start() }
-        val m = h.module ?: return
-        val state = m.optString("state")
-        if (state !in FIX_SHOWN) return
-        val c = card()
-        header(c, getString(R.string.fix_title))
-        val why = m.optString("why")
-        val (note, warn) = when (state) {
-            "available" -> getString(R.string.fix_available) to true
-            "pending" -> getString(R.string.fix_pending) to false
-            "active" -> getString(R.string.fix_active) to false
-            "inactive" -> getString(R.string.fix_inactive, why) to true
-            "removing" -> getString(R.string.fix_removing) to false
-            "not-for" -> getString(R.string.fix_not_for, why) to true
-            "no-magisk" -> getString(R.string.fix_no_magisk) to true
-            else -> getString(R.string.fix_no_root) to true
-        }
-        c.addView(text(if (moduleBusy) getString(R.string.fix_installing) else note, 12f, if (warn && !moduleBusy) R.color.warn else R.color.muted)
-            .apply { setPadding(0, dp(4), 0, dp(4)) })
-        m.optString("error").takeIf { it.isNotEmpty() }?.let {
-            c.addView(text(getString(R.string.fix_failed, it), 12f, R.color.bad).apply { setPadding(0, dp(4), 0, dp(4)) })
-        }
-        if (moduleBusy) return
-        val actions = ArrayList<android.view.View>()
-        when (state) {
-            "available" -> actions += chip(getString(R.string.fix_install)) { ask(R.string.fix_confirm, R.string.fix_install) { act("install") } }
-            "pending", "removing" -> actions += chip(getString(R.string.fix_reboot)) { ask(R.string.fix_reboot_confirm, R.string.fix_reboot) { act("reboot") } }
-        }
-        if (state == "pending" || state == "active" || state == "inactive")
-            actions += chip(getString(R.string.fix_remove)) { ask(R.string.fix_remove_confirm, R.string.fix_remove) { act("remove") } }
-        if (actions.isNotEmpty()) chips(c, *actions.toTypedArray())
-    }
-
-    private fun ask(message: Int, ok: Int, then: () -> Unit) {
-        android.app.AlertDialog.Builder(this).setMessage(message).setPositiveButton(ok) { _, _ -> then() }
-            .setNegativeButton(android.R.string.cancel, null).show()
-    }
-
-    private fun act(action: String) {
-        moduleBusy = true; render()
-        Thread { app.hub.helper.module(action); moduleBusy = false; main.post { if (!isFinishing) render() } }.start()
-    }
-
-    private companion object {
-        /** The module states with something to say or do (the others: not needed on this phone). */
-        val FIX_SHOWN = setOf("available", "pending", "active", "inactive", "removing", "not-for", "no-root", "no-magisk")
     }
 
     /** Android's own radio button, in the accent; the row around it takes the tap. */

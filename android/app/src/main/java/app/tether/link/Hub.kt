@@ -6,8 +6,6 @@ import app.tether.core.LinkPolicy
 import android.os.SystemClock
 import android.util.Log
 import app.tether.TetherApp
-import app.tether.adb.Adb
-import app.tether.adb.HelperLife
 import app.tether.ui.NoCallAudio
 import app.tether.audio.AudioRestart
 import app.tether.audio.CallAudioReport
@@ -31,10 +29,6 @@ import app.tether.core.idRanges
 import app.tether.core.paginate
 import app.tether.data.ContactsRepo
 import app.tether.data.SmsParts
-import app.tether.data.Ussd
-import app.tether.data.UssdCode
-import app.tether.data.UssdDialer
-import app.tether.data.UssdRoute
 import app.tether.telecom.FindPhone
 import app.tether.telecom.RingerControl
 import app.tether.telecom.CallRegistry
@@ -74,18 +68,8 @@ class Hub(private val app: TetherApp) : ConnectionListener {
     val conn: Connection? get() = audio.target ?: targets().firstOrNull()
     val helper = HelperBridge(app)
     internal val uplinkPreference = UplinkPreference(app.prefs)
-    /** "Share VPN" proxy on the tethering interfaces (see ShareProxy). */
-    val share = ShareProxy(app).apply { sharing = app.prefs.getBoolean("share_vpn", false) }
-    /** Carrier codes, "find my phone" and the ringer (iPhone Link tab › Phone). */
-    val ussd = Ussd(app)
-    /** USSD as the phone's own dialer runs it (dial, read its dialog through adb): carriers that refuse the background
-     *  USSD API answer this way, and menus can be answered ([T.USSD_REPLY]). */
-    private val ussdDialer = UssdDialer(app)
-    private val ussdBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     /** One run of [sendDueScheduled] at a time (the alarm and a client's request may come together). */
     private val scheduleLock = Any()
-    /** The last answer left a carrier menu open on this phone's screen (`session`): only then a reply or cancel touches it. */
-    @Volatile private var ussdMenu = false
     val ringer = RingerControl(app)
     val finder = FindPhone(app).apply {
         onChange = { on -> broadcast(Message(T.PHONE_FINDING, JSONObject().put("on", on))) }
@@ -204,7 +188,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         audioCtl.execute { keepHelperWarm() }
         audioCtl.execute { runCatching { audio.restoreVolume() } }
         // Follow the hotspot / Bluetooth PAN coming and going (the proxy and its PAC answer there only).
-        work.scheduleWithFixedDelay({ runCatching { share.refresh() }; runCatching { LinkService.running?.peripheral?.ensureAdvertising() } }, 2, 10, TimeUnit.SECONDS)
+        work.scheduleWithFixedDelay({ runCatching { LinkService.running?.peripheral?.ensureAdvertising() } }, 2, 10, TimeUnit.SECONDS)
         // JIT-compile the Opus encoder/decoder now: cold, the first seconds of a call cost 3-4× more per frame.
         Thread({ runCatching { OpusCodec().apply { repeat(300) { i -> encode(ShortArray(320) { ((it * 37 + i) % 2000 - 1000).toShort() }).forEach { f -> decode(f) } } } } }, "opus-warmup")
             .apply { priority = Thread.MIN_PRIORITY }.start()
@@ -374,7 +358,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
                     // Without the WRITE_SMS app-op Android ignores the write silently (0 rows) or refuses it:
                     // grant it through adb and retry once (fresh install, or the default SMS app changed).
                     if (!dry(c) && pending > 0 && n <= 0) {
-                        Log.i(TAG, "sms.read: write ignored, granting WRITE_SMS: ${runCatching { Adb.allowSmsWrite(app) }.getOrNull()?.trim()}")
+                        Log.i(TAG, "sms.read: write ignored, granting WRITE_SMS: ${"n/a"}")
                         n = app.sms.markRead(thread, upTo)
                     }
                     Log.i(TAG, "sms.read thread=$thread upTo=$upTo -> $n row(s)")
@@ -409,80 +393,22 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             }
             // Link tab switches on the iPhone: mobile data, Wi-Fi hotspot, Bluetooth tethering (via the helper)
             // and "Share VPN" (Tether's own proxy). The state also says whether a VPN is up on the Android phone.
+            // Link tab switches on the iPhone: only the Wi-Fi hotspot is supported (via the helper); the rest answers "unsupported".
             T.NET_GET, T.NET_SET -> slowBg {
-                // A test client only reads: it never flips the Android phone's radios, airplane mode or sharing.
                 val what = TestGuards.netSwitch(m.t, c.transport.dry, m.b.optString("what"))
                 val on = m.b.optBoolean("on")
-                if (what == "share") {
-                    app.prefs.edit().putBoolean("share_vpn", on).apply()
-                    share.sharing = on
-                }
                 val err = helper.ensureRunning()
-                // "dataSub" picks the SIM that carries mobile data; only a currently active SIM is accepted.
-                val sub = if (what == "dataSub") m.b.optInt("sub", -1).takeIf { s -> app.sims.sims().any { it.optInt("sub") == s } } else null
                 val state = when {
                     err != null -> null
-                    what == "dataSub" && sub == null -> JSONObject().put("err", "unknown SIM")
-                    what == "rat" && (m.b.optInt("slot", -1) !in 0..1 || m.b.optString("mode") !in setOf("2G", "3G", "4G", "5G")) ->
-                        JSONObject().put("err", "unknown network mode")
-                    what == "airplane" -> airplane(on)
-                    else -> helper.net(what?.takeIf { it != "share" }, on, sub,
-                        if (what == "rat") JSONObject().put("slot", m.b.optInt("slot")).put("mode", m.b.optString("mode")) else null)
+                    what != null && what != "hotspot" -> JSONObject().put("err", "unsupported in the hardened build")
+                    else -> helper.net(what, on)
                 }
-                if (what == "airplane") airplaneFailSafe(on)
-                share.refresh()
                 if (what != null) Log.i(TAG, "net.set $what=$on -> $state")
-                val body = (state ?: JSONObject().put("err", err ?: "helper did not answer")).put("share", share.sharing).put("proxy", share.json())
+                val body = (state ?: JSONObject().put("err", err ?: "helper did not answer")).put("share", false).put("proxy", JSONObject())
                 c.send(Message(T.NET_STATE, body, re = m.id))
-                // Sharing changes show on the other client's switch at once.
-                if (what == "share" || what == "airplane") targets().filter { it !== c }.forEach { it.send(Message(T.NET_STATE, body)) }
             }
-            T.USSD_SEND -> {
-                val code = m.b.optString("code"); val sub = if (m.b.has("sub")) m.b.optInt("sub") else null
-                if (dry(c) || !UssdCode.valid(code) || !ussdBusy.compareAndSet(false, true)) {
-                    // Test clients and invalid codes never reach the network.
-                    val err = if (!UssdCode.valid(code)) "Not a carrier code (like *123#)" else if (dry(c)) "dry run: not sent" else "Another code is still waiting for its answer"
-                    c.send(Message(T.USSD_RESULT, JSONObject().put("ok", false).put("err", err), re = m.id))
-                } else Thread({
-                    val r = try {
-                        // Android's background USSD API (no screen; works while the phone is locked), unless this SIM's
-                        // carrier refused it UssdRoute.REFUSALS times in a row: then dialed as the phone's own dialer runs
-                        // it, the answer read from its dialog through Tether's adb. Never both for one code: a code sent
-                        // twice could buy a package twice.
-                        val key = UssdRoute.key(sub)
-                        val refused = app.prefs.getInt(key, 0)
-                        val adb = app.prefs.getBoolean("adb_paired", false)
-                        if (UssdRoute.dial(refused, adb) && ussdDialer.available()) ussdDialer.dial(code, sub)
-                        else ussd.send(code, sub).also { res ->
-                            val n = UssdRoute.after(refused, res)
-                            if (n != refused) app.prefs.edit().putInt(key, n).apply()
-                            if (n > refused) {
-                                res.put("err", UssdRoute.refusedNote(n, adb))
-                                LinkLog.add("carrier code refused through Android's USSD API ($n in a row)" +
-                                    if (UssdRoute.dial(n, adb)) ": codes on this SIM are dialed from now on" else "")
-                            }
-                        }
-                    } finally { ussdBusy.set(false) }
-                    ussdMenu = r.optBoolean("session")
-                    Log.i(TAG, "ussd -> ok=${r.optBoolean("ok")} session=${r.optBoolean("session")}")
-                    c.send(Message(T.USSD_RESULT, r, re = m.id))
-                }, "ussd").start()
-            }
-            // Only into a menu the last answer left open (`session`): the screen is not read or touched otherwise.
-            T.USSD_REPLY -> {
-                val text = m.b.optString("text")
-                if (dry(c) || !ussdMenu || !ussdBusy.compareAndSet(false, true)) {
-                    val err = if (dry(c)) "dry run: not sent" else if (!ussdMenu) "No carrier menu is open (it may have timed out)"
-                        else "Another code is still waiting for its answer"
-                    c.send(Message(T.USSD_RESULT, JSONObject().put("ok", false).put("err", err), re = m.id))
-                } else Thread({
-                    val r = try { ussdDialer.reply(text) } finally { ussdBusy.set(false) }
-                    ussdMenu = r.optBoolean("session")
-                    Log.i(TAG, "ussd reply -> ok=${r.optBoolean("ok")} session=${r.optBoolean("session")}")
-                    c.send(Message(T.USSD_RESULT, r, re = m.id))
-                }, "ussd").start()
-            }
-            T.USSD_CANCEL -> if (!dry(c) && ussdMenu) { ussdMenu = false; bg { ussdDialer.cancel() } }
+            T.USSD_SEND, T.USSD_REPLY -> c.send(Message(T.USSD_RESULT, JSONObject().put("ok", false).put("err", "unsupported in the hardened build"), re = m.id))
+            T.USSD_CANCEL -> {}
             T.PHONE_FIND -> bg {
                 val on = m.b.optBoolean("on")
                 val err = if (dry(c)) "dry run" else if (on) finder.start() else { finder.stop(); null }
@@ -706,31 +632,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
     /** What a client's airplane switch does (also the adb test hook). */
     fun setAirplane(on: Boolean): JSONObject? { val st = airplane(on); airplaneFailSafe(on); return st }
 
-    private fun airplane(on: Boolean): JSONObject? {
-        if (on) {
-            helper.net()?.let { st ->
-                app.prefs.edit().putBoolean("apm_restore_hotspot", st.optBoolean("hotspot"))
-                    .putBoolean("apm_restore_bt", st.optBoolean("bt"))
-                    // Wi-Fi too: the helper is (re)started over wireless debugging, which needs Wi-Fi.
-                    .putBoolean("apm_restore_wifi", android.provider.Settings.Global.getInt(app.contentResolver, "wifi_on", 0) != 0).apply()
-            }
-            return helper.net("airplane", true)
-        }
-        var st = helper.net("airplane", false)
-        if (app.prefs.getBoolean("apm_restore_wifi", false)) {
-            Thread.sleep(1000)
-            val wifiOn = android.provider.Settings.Global.getInt(app.contentResolver, "wifi_on", 0) != 0
-            if (!wifiOn) { runCatching { Adb.get(app).shell("svc wifi enable") }; LinkLog.add("after airplane mode: Wi-Fi back on") }
-        }
-        val restore = listOf("hotspot" to app.prefs.getBoolean("apm_restore_hotspot", false), "bt" to app.prefs.getBoolean("apm_restore_bt", false))
-        app.prefs.edit().remove("apm_restore_hotspot").remove("apm_restore_bt").remove("apm_restore_wifi").apply()
-        for ((what, was) in restore) if (was) {
-            Thread.sleep(1500)   // let the radios come back first
-            st = helper.net(what, true) ?: st
-            LinkLog.add("after airplane mode: $what back on")
-        }
-        return st
-    }
+    private fun airplane(on: Boolean): JSONObject? = JSONObject().put("err", "unsupported in the hardened build")
 
     /** Last time any client link was up (for the airplane fail-safe). */
     @Volatile private var lastClientSeen = SystemClock.elapsedRealtime()
@@ -750,7 +652,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
     fun applySmsDelete(ids: List<Long>, thread: Long?, dry: Boolean = dryRun): JSONObject {
         var gone = if (dry) (if (thread != null) app.sms.idsIn(thread) else ids) else app.sms.delete(ids, thread)
         if (gone == null) {
-            Log.i(TAG, "sms.delete refused, granting WRITE_SMS: ${runCatching { Adb.allowSmsWrite(app) }.getOrNull()?.trim()}")
+            Log.i(TAG, "sms.delete refused, granting WRITE_SMS: ${"n/a"}")
             gone = app.sms.delete(ids, thread)
         }
         Log.i(TAG, "sms.delete thread=$thread ids=${ids.size} -> ${gone?.size ?: "refused"}")
@@ -821,7 +723,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
 
     /** `tools` says what the Phone section of the iPhone's Link tab may offer (absent from older builds: hidden there). */
     fun statusJson(): JSONObject = app.sims.status(audio.helperStatus())
-        .put("tools", JSONObject().put("ussd", true).put("find", true).put("ringer", true).put("schedule", true))
+        .put("tools", JSONObject().put("ussd", false).put("find", true).put("ringer", true).put("schedule", true))
         .put("ringer", ringer.mode()).put("dnd", ringer.dndAccess())
         .put(Ext.CAPS, extensions.capsJson())
 
@@ -908,7 +810,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
     /** The helper is started ahead of time so answering a call never waits for an ADB launch. */
     private fun keepHelperWarm() {
         if ((helper.connected || helper.tryConnect()) && !helper.isStale) return
-        if (app.prefs.getBoolean("adb_paired", false) || CallRegistry.wantsAudio()) helper.kick()
+        if (app.tether.shizuku.ShizukuHelper.permitted() || CallRegistry.wantsAudio()) helper.kick()
     }
 
     /** GATT notification on the wake characteristic: reliably wakes a suspended iPhone app. */
@@ -1219,7 +1121,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             val now = SystemClock.elapsedRealtime()
             if (now - callFwdRestoreAt < 30_000) return
             callFwdRestoreAt = now
-            val adbReady = Adb.hasSecureSettings(app) && (app.prefs.getBoolean("adb_paired", false) || app.prefs.getBoolean(Adb.PREF_LEGACY, false))
+            val adbReady = false
             // Only where the mode may still be on: the helper said it went on and never that it went off cleanly.
             val maybeOn = app.prefs.getBoolean(PREF_CALL_FWD_MAYBE_ON, false)
             when (CallForwardMemory.restoreAction(helper.connected, ownCall = true, usedHere = maybeOn, adbReady = adbReady)) {
@@ -1293,9 +1195,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         }
 
         /** Status `helper.noCallAudio` (HelperLife.noCallAudio); [why]: `helper.why`. */
-        private fun noCallAudio(why: String?): String? =
-            HelperLife.noCallAudio(CallRegistry.active().isNotEmpty(), helper.connected, why, helper.audioLevel(),
-                app.prefs.getBoolean("adb_paired", false))
+        private fun noCallAudio(why: String?): String? = null
 
         /** What clients and the phone's notification were last told (see [checkNoCallAudio]). */
         @Volatile private var noCallAudioSaid: String? = null
@@ -1548,7 +1448,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             if (running) updateActive()
             if (changed) broadcastCalls()
             // Keep the helper alive between calls too, so answering never waits for a launch.
-            if (!helper.connected && app.prefs.getBoolean("adb_paired", false)) helper.kick()
+            if (!helper.connected && app.tether.shizuku.ShizukuHelper.permitted()) helper.kick()
             // A call without call audio because the helper cannot start (no Wi-Fi): the phone and the clients say so.
             runCatching { checkNoCallAudio() }.onFailure { Log.w(TAG, "no-call-audio check: ${it.message}") }
         }

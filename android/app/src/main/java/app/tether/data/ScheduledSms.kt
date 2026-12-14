@@ -8,7 +8,6 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import app.tether.TetherApp
-import app.tether.adb.Adb
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -78,12 +77,6 @@ class ScheduledSms(private val app: TetherApp) {
     }
 
     @Synchronized fun put(s: Scheduled) {
-        // Already paired phones got no exact-alarm grant at setup: asked for through adb when needed (at most every 6 h).
-        if (Build.VERSION.SDK_INT >= 31 && app.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == false &&
-            app.prefs.getBoolean("adb_paired", false) && System.currentTimeMillis() - prefs.getLong("exact_asked", 0) > 6 * 3600_000L) {
-            prefs.edit().putLong("exact_asked", System.currentTimeMillis()).apply()
-            Log.i("Tether", "scheduled sms: exact alarms ${runCatching { Adb.allowExactAlarms(app) }.getOrNull()?.trim()}")
-        }
         save(ScheduleRules.put(list(), s))
     }
     @Synchronized fun remove(id: String) = save(list().filterNot { it.id == id })

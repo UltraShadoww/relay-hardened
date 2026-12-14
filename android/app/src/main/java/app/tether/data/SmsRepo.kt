@@ -176,6 +176,7 @@ class SmsRepo(private val ctx: Context) {
     fun send(to: String, body: String, sub: Int?, requestId: Int, dryRun: Boolean = false): String? {
         if (to.isBlank() || body.isEmpty()) return "empty recipient or body"
         if (dryRun) return null
+        SmsGuard.check(ctx, to, body)?.let { return it }
         val mgr = try {
             val base = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java)
                 else @Suppress("DEPRECATION") SmsManager.getDefault()

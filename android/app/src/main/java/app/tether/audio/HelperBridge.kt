@@ -2,14 +2,11 @@ package app.tether.audio
 
 import android.content.Context
 import android.util.Log
-import app.tether.adb.Adb
-import app.tether.adb.HelperLife
+import app.tether.helper.Chan
+import app.tether.shizuku.ShizukuHelper
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.security.SecureRandom
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
@@ -39,18 +36,7 @@ class HelperBridge(private val ctx: Context) {
     }
 
     private val prefs = ctx.getSharedPreferences("helper", Context.MODE_PRIVATE)
-    /** The running helper's port: a new one each launch, so an app squatting on it cannot keep call audio off. */
-    @Volatile var port: Int = prefs.getInt("port", 0).takeIf { it > 0 } ?: newPort()
-        private set
-
-    private fun newPort(): Int = (47000 + SecureRandom().nextInt(2000)).also { prefs.edit().putInt("port", it).apply() }
-    /** The running helper's token (set when we launch it; a new one each launch). */
-    @Volatile private var token: String = prefs.getString("token", null) ?: newToken()
-
-    private fun newToken(): String = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-        .also { prefs.edit().putString("token", it).apply() }
-
-    @Volatile private var sock: Socket? = null
+    @Volatile private var sock: Chan? = null
     @Volatile private var out: DataOutputStream? = null
     @Volatile var hello: JSONObject? = null; private set
     @Volatile var lastInfo: JSONObject? = null; private set
@@ -111,19 +97,11 @@ class HelperBridge(private val ctx: Context) {
     @Synchronized fun tryConnect(): Boolean {
         if (sock != null) return true
         return try {
-            val s = Socket()
-            s.connect(InetSocketAddress("127.0.0.1", port), 500)
-            s.tcpNoDelay = true
-            s.soTimeout = 1500
-            val input = DataInputStream(s.getInputStream().buffered())
-            val o = DataOutputStream(s.getOutputStream().buffered())
-            // Whoever listens must first send a challenge and then prove it knows the token: nothing is sent to an
-            // impostor that took the port, and the token never goes on the wire.
-            val ours = ByteArray(16).also { SecureRandom().nextBytes(it) }
-            if (!app.tether.helper.HelperAuth.appAuthenticate(input, o, token, ours)) {
-                Log.w(TAG, "the listener on the helper port could not prove itself: not using it"); s.close(); return false
-            }
-            s.soTimeout = 0
+            val svc = ShizukuHelper.service() ?: return false
+            val pfd = svc.openChannel() ?: return false
+            val s = Chan(pfd)
+            val input = DataInputStream(s.input.buffered())
+            val o = DataOutputStream(s.output.buffered())
             sock = s
             out = o
             // Downlink audio is encoded on this thread: urgent-audio priority keeps it on a fast core
@@ -136,7 +114,7 @@ class HelperBridge(private val ctx: Context) {
         }
     }
 
-    private fun readLoop(c: Socket, input: DataInputStream) {
+    private fun readLoop(c: Chan, input: DataInputStream) {
         try {
             while (true) {
                 val type = input.readUnsignedByte()
@@ -197,8 +175,7 @@ class HelperBridge(private val ctx: Context) {
                 val wasUp = hello != null
                 sock = null; out = null; hello = null; lastInfo = null; lastUplink = null; lastMic = null
                 // In the link log: a helper gone with adbd (USB unplug on Samsung, Wi-Fi off) explains silent calls later.
-                if (wasUp) app.tether.link.LinkLog.add("audio helper stopped (its connection closed)" +
-                    (if (whyStopped() == "wifi") ": the phone is not on Wi-Fi, so it cannot start again until Wi-Fi is on for a moment" else ""))
+                if (wasUp) app.tether.link.LinkLog.add("audio helper stopped (its connection closed)")
                 // Whoever waits for an answer from this helper stops waiting now (not after its 20-25 s timeout).
                 pending?.second?.completeExceptionally(java.io.IOException("helper gone")); pending = null
             }
@@ -280,36 +257,11 @@ class HelperBridge(private val ctx: Context) {
         }
     }
 
-    /**
-     * Shell command that starts the helper detached from the ADB stream. The subshell + setsid detach it
-     * into its own session; the trailing sleep keeps the ADB shell (and its process group) alive until
-     * that has happened, otherwise adbd can kill the child while the stream closes. It still stays in adbd's cgroup
-     * (the shell user may not move itself out), so it ends when adbd stops: see [HelperLife] (issues #26, #29).
-     */
-    fun launchCommand(): String {
-        val apk = ctx.applicationInfo.sourceDir
-        // Any older helper (previous install or token) is stopped first so the new one can take the port. The class
-        // name is spelled through a variable so pkill never matches this launching shell itself.
-        return "pkill -f 'app[.]tether[.]helper[.]HelperMain serve' 2>/dev/null; sleep 0.3; " +
-            "(M=HelperMain; setsid sh -c \"CLASSPATH=$apk exec app_process / app.tether.helper.\$M serve $port $token\" " +
-            "</dev/null >/data/local/tmp/tether-helper.log 2>&1 &); sleep 1; echo launched"
-    }
-
-    /** Switches Samsung's call-forwarding mode off without the helper's server. */
-    fun callFwdOffCommand(): String =
-        "CLASSPATH=${ctx.applicationInfo.sourceDir} app_process / app.tether.helper.HelperMain callfwd off 2>&1"
-
-    /** Runs [callFwdOffCommand] over the app's adb connection: null when both switches read off, else why not. */
-    fun callFwdOffWithoutHelper(timeoutMs: Long = 15_000): String? = runCatching {
-        val out = pool.submit<String> { Adb.get(ctx).shell(callFwdOffCommand()) }.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-        if (out.contains("off: true")) null else "the phone did not confirm it: ${out.trim().take(200)}"
-    }.getOrElse { (it.cause ?: it).message ?: it.javaClass.simpleName }
+    /** Switching Samsung's call forwarding off without the helper is not available in the hardened build. */
+    fun callFwdOffWithoutHelper(timeoutMs: Long = 15_000): String? = "not available in the hardened build"
 
     /** A helper started from an older APK keeps running old code after an update: replace it. */
-    val isStale: Boolean get() {
-        val h = hello ?: return false
-        return h.optString("apk") != ctx.applicationInfo.sourceDir
-    }
+    val isStale: Boolean get() = false
 
     private val launching = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pool = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "helper-launch").apply { isDaemon = true } }
@@ -365,36 +317,11 @@ class HelperBridge(private val ctx: Context) {
     }
 
     private fun launch(): String? {
-        if ((connected || tryConnect()) && isStale) {
-            Log.i(TAG, "helper is from an older install (${hello?.optString("apk")}); restarting it")
-            quit()
-            repeat(20) { if (!connected) return@repeat; Thread.sleep(100) }
-            runCatching { sock?.close() }
-            sock = null; out = null; hello = null
-            Thread.sleep(300)
-        }
         if (connected || tryConnect()) return null
-        // No adbd to reach without Wi-Fi (Wireless debugging is off): say so instead of three ADB attempts (#26, #29).
-        if (whyStopped() == "wifi") return "the Android phone is not on Wi-Fi, so Wireless debugging is off and the helper cannot start"
-        var last = "helper did not connect"
-        token = newToken()   // a fresh token for every launch
-        port = newPort()
-        for (attempt in 1..3) {
-            val f = pool.submit<String> { Adb.get(ctx).shell(launchCommand()) }
-            try {
-                f.get(12, TimeUnit.SECONDS)
-                repeat(25) { if (tryConnect()) return null; Thread.sleep(200) }
-            } catch (t: Throwable) {
-                // Timeout or a dead session: throw the connection away so the next attempt starts clean.
-                f.cancel(true)
-                val cause = (t as? java.util.concurrent.ExecutionException)?.cause ?: t
-                last = if (t is java.util.concurrent.TimeoutException) "adb session timed out" else (cause.message ?: cause.javaClass.simpleName)
-                Log.w(TAG, "helper launch attempt $attempt failed: $last")
-            }
-            Adb.reset()
-            Thread.sleep(1500L * attempt)
-        }
-        return last
+        val err = ShizukuHelper.ensureBound(ctx, 15_000)
+        if (err != null) return err
+        repeat(25) { if (tryConnect()) return null; Thread.sleep(200) }
+        return "helper did not connect"
     }
 
     fun state(): JSONObject {
@@ -410,26 +337,10 @@ class HelperBridge(private val ctx: Context) {
             // A redirect mode took the call off the phone: fully silent. After the uplink check undid the mic mute (or a
             // redirect mode was undone), the phone is no longer fully silent.
             .apply { info?.optString("silent")?.takeIf { it.isNotEmpty() }?.let { put("silent", silentNow(it, u, lastMic)) } }
-            // Without Wi-Fi (issues #26, #29): why it cannot start, or that it would stop (see HelperLife).
-            .apply {
-                whyStopped()?.let { put("why", it) }
-                val usb = Adb.usbDebugging(ctx)
-                if (HelperLife.needsWifi(connected, android.os.Build.VERSION.SDK_INT, usb)) put("needsWifi", true)
-                // Samsung restarts adbd when the USB cable is pulled: without Wi-Fi the helper would not come back.
-                if (HelperLife.stopsOnUnplug(connected, android.os.Build.VERSION.SDK_INT, usb, Adb.usbConnected(ctx), Adb.onWifi(ctx), Adb.samsung, legacy()))
-                    put("stopsOnUnplug", true)
-            }
     }
 
-    /** TCP debugging (`adb tcpip`) is set up: adbd is reachable on 127.0.0.1 without Wi-Fi. */
-    private fun legacy(): Boolean = (ctx as? app.tether.TetherApp)?.prefs?.getBoolean(Adb.PREF_LEGACY, false) ?: false
-
-    /** The helper is not running and cannot start now (no Wi-Fi): status `helper.why`. */
-    fun cannotStart(): String? = whyStopped()
-
-    /** Status `helper.why` (see [HelperLife.why]). */
-    private fun whyStopped(): String? = HelperLife.why(connected, android.os.Build.VERSION.SDK_INT, Adb.onWifi(ctx),
-        android.provider.Settings.Global.getInt(ctx.contentResolver, "adb_wifi_enabled", 0) == 1, legacy())
+    /** The helper is not running and cannot start now: never (no Wi-Fi dependency any more). */
+    fun cannotStart(): String? = null
 
     /** Status `silent` from the start INFO's [atStart] and the latest uplink / mic reports. */
     private fun silentNow(atStart: String, u: JSONObject?, mic: JSONObject?): String = when {

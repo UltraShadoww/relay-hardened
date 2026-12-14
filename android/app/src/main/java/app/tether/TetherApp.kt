@@ -26,6 +26,7 @@ class TetherApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        app.tether.shizuku.JavaGuards.install()
         keys = Keys(this)
         sms = SmsRepo(this)
         contacts = ContactsRepo(this)
@@ -43,6 +44,16 @@ class TetherApp : Application() {
         nm.createNotificationChannel(NotificationChannel(CH_SETUP, getString(R.string.channel_setup), NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_FIND, getString(R.string.channel_find), NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_MISSED, getString(R.string.channel_missed), NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CH_SMSOUT, "Outgoing texts", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CH_NETLOCK, "Network lock", NotificationManager.IMPORTANCE_HIGH))
+        runCatching {
+            rikka.shizuku.Shizuku.addBinderReceivedListenerSticky {
+                if (app.tether.shizuku.ShizukuHelper.permitted()) Thread { hub.helper.ensureRunning(); app.tether.shizuku.NetLockCheck.run(this) }.start()
+            }
+            rikka.shizuku.Shizuku.addRequestPermissionResultListener { _, _ ->
+                if (app.tether.shizuku.ShizukuHelper.permitted()) Thread { hub.helper.ensureRunning(); app.tether.shizuku.NetLockCheck.run(this) }.start()
+            }
+        }
         ensureLinkService()
     }
 
@@ -60,19 +71,9 @@ class TetherApp : Application() {
         catch (t: Throwable) { android.util.Log.w("Tether", "link service not started at process start: ${t.javaClass.simpleName}") }
     }
 
-    /** Same path as the notification's RemoteInput: pair with adbd, grant ourselves what we need, start the helper. */
-    fun adbPairAndBootstrap(code: String): String {
-        app.tether.adb.Adb.get(this).pairWithCode(code)
-        prefs.edit().putBoolean("adb_paired", true).apply()
-        val grants = app.tether.adb.Adb.bootstrap(this)
-        val helper = hub.helper.ensureRunning() ?: "helper running"
-        hub.refresh()
-        return "paired; grants: ${grants.trim().ifEmpty { "ok" }}; $helper"
-    }
-
-    fun adbShell(cmd: String): String = app.tether.adb.Adb.get(this).shell(cmd)
-
     companion object {
+        const val CH_NETLOCK = "netlock"
+        const val CH_SMSOUT = "smsout"
         const val CH_LINK = "link"
         const val CH_CALLS = "calls"
         const val CH_SETUP = "setup"

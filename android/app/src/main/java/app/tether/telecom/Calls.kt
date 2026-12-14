@@ -82,7 +82,7 @@ object CallRegistry {
 
     /** Exactly this call (no "the only call" fallback), and only on Tether's own test line: what a test client may touch. */
     fun isTestCall(ctx: android.content.Context, cid: String): Boolean =
-        table[cid]?.details?.accountHandle == TestConnectionService.handle(ctx)
+        false
 
     fun active(): List<Call> { prune(); return table.values() }
 
@@ -126,7 +126,7 @@ object CallRegistry {
 
     private val dialingStates = setOf(Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_PULLING_CALL)
 
-    private fun onTestLine(c: Call) = runCatching { c.details.accountHandle == TestConnectionService.handle(app) }.getOrDefault(false)
+    private fun onTestLine(c: Call) = false
 
     /** The outgoing call still dialing, on a SIM or on the test line ([testLine]); null when there is none or several. */
     private fun dialingOut(testLine: Boolean): Call? =

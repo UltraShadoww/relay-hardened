@@ -76,17 +76,16 @@ final class RichTextCache {
 enum RichTextAction {
     case copyCode(String)
     case phone(String)
-    case system(URL)
+    case copyLink(String)
+    case ignored
 
     init(_ url: URL) {
         switch url.scheme {
         case RichTextCache.codeScheme: self = .copyCode(String(url.absoluteString.dropFirst(RichTextCache.codeScheme.count + 1)))
         case RichTextCache.phoneScheme: self = .phone(String(url.absoluteString.dropFirst(RichTextCache.phoneScheme.count + 1)))
-        case RichTextCache.addressScheme:
-            var c = URLComponents(string: "https://maps.apple.com/")!
-            c.queryItems = [URLQueryItem(name: "q", value: URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "")]
-            self = .system(c.url!)
-        default: self = .system(url)
+        case RichTextCache.addressScheme: self = .ignored
+        case "mailto": self = .copyLink(String(url.absoluteString.dropFirst("mailto:".count)))
+        default: self = .copyLink(url.absoluteString)
         }
     }
 }

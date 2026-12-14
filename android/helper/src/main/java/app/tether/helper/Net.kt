@@ -206,24 +206,16 @@ object Net {
     internal fun request(req: JSONObject, dataSub: (Int) -> String? = { setDataSub(it) },
                          rat: (Int, String) -> String? = { slot, mode -> setRat(slot, mode) },
                          switch: (String, Boolean) -> String? = { what, on -> set(what, on) }): String? = when {
-        req.optString("what") == "dataSub" -> dataSub(req.optInt("sub", -1))
-        req.optString("what") == "rat" -> rat(req.optInt("slot", -1), req.optString("mode"))
+        req.optString("what") == "dataSub" || req.optString("what") == "rat" -> "unsupported in the hardened build"
+        req.has("what") && req.optString("what") != "hotspot" -> "unsupported in the hardened build"
         req.has("what") -> switch(req.optString("what"), req.optBoolean("on"))
         else -> null
     }
 
     fun set(what: String, on: Boolean): String? = try {
         when (what) {
-            "data" -> {
-                sh("svc", "data", if (on) "enable" else "disable")
-                // Read back until the phone shows it (some take a few seconds), so the reply carries the new state.
-                for (i in 0 until 12) { if (dataOn() == on) break; Thread.sleep(250) }
-                null
-            }
             "hotspot" -> tether(TETHERING_WIFI, on)
-            "bt" -> tether(TETHERING_BLUETOOTH, on)
-            "airplane" -> airplane(on)
-            else -> "unknown switch $what"
+            else -> "unsupported in the hardened build"
         }
     } catch (t: Throwable) {
         CallAudio.describe(t)

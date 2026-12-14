@@ -43,9 +43,6 @@ dependencyResolutionManagement {
         System.getenv("TETHER_MAVEN_CENTRAL_MIRROR")?.takeIf { it.isNotBlank() }?.let { maven(it) }
         google()
         mavenCentral()
-        maven("https://jitpack.io") {
-            content { includeGroupByRegex("com\\.github\\.MuntashirAkon.*") }
-        }
     }
 }
 rootProject.name = "Tether"

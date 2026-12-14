@@ -1,0 +1,71 @@
+package app.tether.helper
+
+import android.os.ParcelFileDescriptor
+import org.json.JSONObject
+import kotlin.system.exitProcess
+
+/**
+ * The helper as a Shizuku user service (uid 2000). The first thing it does is lock its own network access:
+ * if that fails the constructor throws and Shizuku never hands the binder out.
+ */
+class HelperService : ITetherHelper.Stub() {
+    private val server: HelperMain.Server
+
+    init {
+        NetLock.install()
+        ShellEnv.init()
+        server = HelperMain.Server()
+        server.start()
+    }
+
+    override fun destroy() { exitProcess(0) }
+
+    override fun openChannel(): ParcelFileDescriptor {
+        val pair = ParcelFileDescriptor.createSocketPair()
+        server.attach(Chan(pair[0]))
+        return pair[1]
+    }
+
+    override fun setup(pkg: String): String {
+        require(Regex("[A-Za-z0-9_.]+").matches(pkg))
+        val sb = StringBuilder()
+        val perms = mutableListOf("READ_SMS", "RECEIVE_SMS", "SEND_SMS", "READ_CONTACTS", "WRITE_CONTACTS", "READ_CALL_LOG",
+            "WRITE_CALL_LOG", "READ_PHONE_STATE", "READ_PHONE_NUMBERS", "CALL_PHONE", "ANSWER_PHONE_CALLS")
+        if (android.os.Build.VERSION.SDK_INT >= 31) perms += listOf("BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE")
+        if (android.os.Build.VERSION.SDK_INT >= 33) perms += "POST_NOTIFICATIONS"
+        for (p in perms) sb.append(Exec.run("pm", "grant", pkg, "android.permission.$p")).append('\n')
+        sb.append(Exec.run("appops", "set", pkg, "WRITE_SMS", "allow")).append('\n')
+        if (android.os.Build.VERSION.SDK_INT >= 31) sb.append(Exec.run("appops", "set", pkg, "SCHEDULE_EXACT_ALARM", "allow")).append('\n')
+        sb.append(Exec.run("cmd", "deviceidle", "whitelist", "+$pkg")).append('\n')
+        sb.append(denyNetwork(pkg))
+        return sb.toString()
+    }
+
+    private fun denyNetwork(pkg: String): String {
+        if (android.os.Build.VERSION.SDK_INT < 34) return "deny-list: needs Android 14+\n"
+        return Exec.run("cmd", "connectivity", "set-package-networking-enabled", "false", pkg)
+    }
+
+    override fun netLock(pkg: String): String {
+        require(Regex("[A-Za-z0-9_.]+").matches(pkg))
+        if (android.os.Build.VERSION.SDK_INT >= 34) denyNetwork(pkg)   // re-asserted on every status read
+        val deny = if (android.os.Build.VERSION.SDK_INT >= 34)
+            Exec.run("cmd", "connectivity", "get-package-networking-enabled", pkg).trim().lowercase() else "n/a"
+        return JSONObject()
+            .put("uid", android.os.Process.myUid())
+            .put("seccomp", NetProbe.seccompMode())
+            .put("inetBlocked", NetProbe.inetBlocked())
+            .put("denyRaw", deny)
+            .put("denied", deny.contains("false"))
+            .toString()
+    }
+}
+
+internal object Exec {
+    fun run(vararg cmd: String): String = try {
+        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        p.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+        out.trim()
+    } catch (t: Throwable) { "exec ${cmd.firstOrNull()}: ${t.message}" }
+}

@@ -21,10 +21,7 @@ import android.widget.Switch
 import android.widget.TextView
 import app.tether.R
 import app.tether.link.LinkLog
-import app.tether.adb.ConnectOrder
-import app.tether.adb.Adb
 import app.tether.TetherApp
-import app.tether.update.Updater
 
 /**
  * The look shared by the app's screens (Home, Pairing, Settings, Help): a scrolling column of rounded cards and, at
@@ -38,7 +35,6 @@ abstract class Screen : Activity() {
     protected lateinit var content: LinearLayout
     protected lateinit var bottom: LinearLayout
     protected val main = Handler(Looper.getMainLooper())
-    protected val updater by lazy { Updater.get(this, "Tether-A54") }
     private val refresh: () -> Unit = { main.post { if (!isFinishing) render() } }
 
     enum class Tone { ACCENT, OK, WARN, BAD, NEUTRAL }
@@ -72,13 +68,11 @@ abstract class Screen : Activity() {
     override fun onResume() {
         super.onResume()
         app.hub.addListener(refresh)
-        updater.addListener(refresh)
         render()
     }
 
     override fun onPause() {
         app.hub.removeListener(refresh)
-        updater.removeListener(refresh)
         main.removeCallbacksAndMessages(null)
         super.onPause()
     }
@@ -289,13 +283,8 @@ abstract class Screen : Activity() {
             "unavailable" -> out += Problem(R.drawable.ic_ui_mic_off, getString(R.string.ui_audio_unavailable_title), getString(R.string.audio_needs_android11))
             "blocked" -> out += Problem(R.drawable.ic_ui_mic_off, getString(R.string.ui_audio_blocked_title), getString(R.string.audio_blocked))
         }
-        // Before call audio is set up, the setup step says what to do; the warning is for a set-up phone that lost it.
-        val audioSetUp = wirelessDebuggingDone() || tcpDebuggingOn()
-        if (audioSetUp && h.optString("why") == "wifi") out += Problem(R.drawable.ic_ui_mic_off, getString(R.string.ui_no_audio_title),
-            getString(R.string.ui_no_audio_wifi), getString(R.string.ui_use_tcp)) { enableTcpAdb() }
-        if (h.optBoolean("needsWifi")) out += Problem(R.drawable.ic_ui_wifi, getString(R.string.ui_audio_needs_wifi_title),
-            getString(R.string.ui_audio_needs_wifi), getString(R.string.action_usb_debugging)) { turnOnUsbDebugging() }
-        if (h.optBoolean("stopsOnUnplug")) out += Problem(R.drawable.ic_ui_warning, getString(R.string.ui_unplug_title), getString(R.string.helper_stops_on_unplug))
+        if (!app.tether.shizuku.ShizukuHelper.permitted()) out += Problem(R.drawable.ic_ui_mic_off, "Shizuku not ready",
+            "Call audio and hotspot need Shizuku running with Tether granted.", "Set up") { startShizukuSetup() }
         // A call-forwarding mode that may be left on with nothing able to switch it off.
         if (app.hub.audio.callFwdNotice && !helperRunning()) out += Problem(R.drawable.ic_ui_warning, getString(R.string.ui_callfwd_title), getString(R.string.ui_callfwd_body))
         return out
@@ -307,53 +296,9 @@ abstract class Screen : Activity() {
 
     protected fun helperRunning() = app.hub.audio.helperStatus().optString("state") == "running"
 
-    protected fun wirelessDebuggingDone() = Adb.hasSecureSettings(this) && app.prefs.getBoolean("adb_paired", false)
+    protected fun wirelessDebuggingDone() = app.tether.shizuku.ShizukuHelper.permitted()
 
-    protected fun tcpDebuggingOn() = app.prefs.getBoolean(Adb.PREF_LEGACY, false)
-
-    protected fun tcpPort() = app.prefs.getInt(Adb.PREF_LEGACY_PORT, ConnectOrder.DEFAULT_LEGACY_PORT)
-
-    protected fun startWirelessDebuggingPairing() {
-        Adb.showPairingNotification(this)
-        runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-    }
-
-    protected fun turnOnUsbDebugging() {
-        if (!Adb.enableUsbDebugging(this)) runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-        Thread { app.hub.pushStatus() }.start()
-        render()
-    }
-
-    /** Explains the steps, then (on Enable) connects to adbd's TCP mode, grants what the app needs and starts the helper. */
-    protected fun enableTcpAdb() {
-        val port = tcpPort()
-        android.app.AlertDialog.Builder(this).setMessage(getString(R.string.adb_tcp_howto))
-            .setPositiveButton(R.string.action_enable) { _, _ ->
-                app.prefs.edit().putBoolean(Adb.PREF_LEGACY, true).apply()
-                android.widget.Toast.makeText(this, R.string.adb_tcp_connecting, android.widget.Toast.LENGTH_SHORT).show()
-                Thread {
-                    Adb.reset()
-                    val ok = try { Adb.get(this).ensureConnected() } catch (_: Throwable) { false }
-                    if (ok) {
-                        runCatching { Adb.bootstrap(this) }
-                        app.prefs.edit().putBoolean("adb_paired", true).apply()
-                        app.hub.helper.ensureRunning(); app.hub.refresh()
-                    }
-                    main.post {
-                        android.widget.Toast.makeText(this, if (ok) getString(R.string.adb_tcp_connected) else getString(R.string.adb_tcp_failed, port),
-                            android.widget.Toast.LENGTH_LONG).show()
-                        render()
-                    }
-                }.start()
-            }
-            .setNegativeButton(android.R.string.cancel, null).show()
-    }
-
-    protected fun turnOffTcpAdb() {
-        app.prefs.edit().putBoolean(Adb.PREF_LEGACY, false).apply()
-        Adb.reset()
-        render()
-    }
+    protected fun startShizukuSetup() { startActivity(Intent(this, ShizukuActivity::class.java)) }
 
     /**
      * The link log (the same lines as `tools/dbg.sh linklog`: link, call-audio and mic events, no message text, no
@@ -370,16 +315,6 @@ abstract class Screen : Activity() {
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         android.app.AlertDialog.Builder(this).setTitle(R.string.link_log).setView(ScrollView(this).apply { addView(view) })
-            .setPositiveButton(R.string.action_share) { _, _ ->
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_SUBJECT, "Tether link log").putExtra(Intent.EXTRA_TEXT, log)
-                runCatching { startActivity(Intent.createChooser(send, getString(R.string.link_log))) }
-            }
-            .setNeutralButton(R.string.action_copy) { _, _ ->
-                getSystemService(android.content.ClipboardManager::class.java)
-                    .setPrimaryClip(android.content.ClipData.newPlainText("Tether link log", log))
-                android.widget.Toast.makeText(this, R.string.copied, android.widget.Toast.LENGTH_SHORT).show()
-            }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }

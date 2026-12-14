@@ -7,7 +7,13 @@ plugins {
 android {
     namespace = "app.tether.helper"
     compileSdk = 36
-    defaultConfig { minSdk = 26 }
+    ndkVersion = "27.2.12479018"
+    defaultConfig {
+        minSdk = 26
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+    buildFeatures { aidl = true }
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     lint {
         abortOnError = false
         error += "NewApi"

@@ -14,7 +14,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Scheduled texts go out on time (Android 12+: "Alarms & reminders"; Tether's adb grants it). -->
+    <!-- Scheduled texts go out on time (Android 12+: "Alarms & reminders"; granted through Shizuku). -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
@@ -33,16 +33,14 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
 
-    <!-- In-app ADB over Wireless debugging (loopback) and mDNS port discovery. -->
-    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- Help › Check for updates (#19): handing a verified update to Android's installer; the user confirms it. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Granted once over ADB so the app can turn Wireless debugging back on after a reboot. -->
-    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
-        tools:ignore="ProtectedPermissions" />
+    <!-- Never held by this build; libraries that merge them in are stripped. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:node="remove" />
 
     <application
         android:name=".TetherApp"
@@ -128,16 +126,6 @@
             </intent-filter>
         </service>
 
-        <!-- Self-managed fake line used only by tests (adb broadcast); never touches the network or call log. -->
-        <service
-            android:name=".telecom.TestConnectionService"
-            android:exported="true"
-            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
-            <intent-filter>
-                <action android:name="android.telecom.ConnectionService" />
-            </intent-filter>
-        </service>
-
         <receiver
             android:name=".link.BootReceiver"
             android:exported="true">
@@ -169,31 +157,15 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".data.ScheduledSmsReceiver" android:exported="false" />
-        <receiver android:name=".adb.AdbPairingReceiver" android:exported="false" />
-        <!-- Pairing with Wireless debugging, started from the notification's code field (a few seconds to a minute). -->
-        <service
-            android:name=".adb.AdbPairingService"
-            android:exported="false"
-            android:foregroundServiceType="shortService" />
+        <activity android:name=".ui.ShizukuActivity" android:exported="false" />
+        <activity android:name=".ui.NetLockActivity" android:exported="false" />
 
-        <!-- Debug hooks for adb only (the DUMP permission is held by the shell, not by apps). -->
-        <receiver
-            android:name=".link.DebugReceiver"
-            android:exported="true"
-            android:permission="android.permission.DUMP">
-            <intent-filter>
-                <action android:name="app.tether.DEBUG" />
-            </intent-filter>
-        </receiver>
-
-        <!-- The problem report file, readable only by the app it is shared with (Help › Send a problem report). -->
         <provider
-            android:name=".report.ReportProvider"
-            android:authorities="${applicationId}.report"
-            android:exported="false"
-            android:grantUriPermissions="true" />
-
-        <!-- The package installer's answer to an update session (needs the user, installed, or failed). -->
-        <receiver android:name=".update.InstallReceiver" android:exported="false" />
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

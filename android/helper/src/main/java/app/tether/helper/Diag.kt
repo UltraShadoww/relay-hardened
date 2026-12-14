@@ -103,7 +103,7 @@ object Diag {
 
     /** Runs a shell command (we are the shell user) with a time limit and returns its output. */
     private fun run(cmd: String, timeoutSec: Long = 6): String {
-        val p = ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start()
+        val p = ProcessBuilder(*cmd.trim().split(Regex("\\s+")).toTypedArray()).redirectErrorStream(true).start()
         val out = StringBuilder()
         val reader = Thread { runCatching { p.inputStream.bufferedReader().forEachLine { if (out.length < 4_000_000) out.append(it).append('\n') } } }
         reader.start()

@@ -36,15 +36,21 @@ class Keys(private val ctx: Context) {
 
     @Synchronized private fun loadOrCreate(): Pair<PrivateKey, ByteArray> {
         cached?.let { return it }
-        val result = if (prefs.getBoolean("software_key", false)) software() else try {
+        // Keystore only: a software fallback would keep the private key in plain SharedPreferences.
+        prefs.edit().remove("sw_priv").remove("sw_pub").remove("software_key").apply()
+        val result = try {
             keystore().also { (priv, _) ->
                 // Prove ECDH works with this key before relying on it.
                 P256.ecdh(priv, P256.encode(P256.generate().public))
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "Keystore ECDH unavailable, using a software key", t)
-            prefs.edit().putBoolean("software_key", true).apply()
-            software()
+            Log.e(TAG, "Keystore ECDH unavailable", t)
+            runCatching {
+                ctx.getSystemService(android.app.NotificationManager::class.java).notify(32,
+                    android.app.Notification.Builder(ctx, app.tether.TetherApp.CH_NETLOCK).setSmallIcon(app.tether.R.drawable.ic_tether)
+                        .setContentTitle("Tether: the Android Keystore failed").setContentText("Pairing is disabled. No software key is used.").setOngoing(true).build())
+            }
+            throw IllegalStateException("Android Keystore unavailable: ${t.message}", t)
         }
         cached = result
         return result
@@ -63,20 +69,6 @@ class Keys(private val ctx: Context) {
         // Re-encode through a plain KeyFactory so P256.encode sees a standard ECPublicKey.
         val std = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pub.encoded))
         return priv to P256.encode(std)
-    }
-
-    private fun software(): Pair<PrivateKey, ByteArray> {
-        val stored = prefs.getString("sw_priv", null)
-        if (stored != null) {
-            val kf = KeyFactory.getInstance("EC")
-            val priv = kf.generatePrivate(PKCS8EncodedKeySpec(Base64.decode(stored, Base64.NO_WRAP)))
-            return priv to Base64.decode(prefs.getString("sw_pub", "")!!, Base64.NO_WRAP)
-        }
-        val kp = P256.generate()
-        val pub = P256.encode(kp.public)
-        prefs.edit().putString("sw_priv", Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
-            .putString("sw_pub", Base64.encodeToString(pub, Base64.NO_WRAP)).apply()
-        return kp.private to pub
     }
 
     /** One paired client (the iPhone): its static P-256 key and a display name. */

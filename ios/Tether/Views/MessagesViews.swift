@@ -781,7 +781,8 @@ struct Bubble: View {
         switch RichTextAction(url) {
         case .copyCode(let c): copy(c); return .handled
         case .phone(let n): hideKeyboard(); phone = n; return .handled
-        case .system(let u): return .systemAction(u)
+        case .copyLink(let t): UIPasteboard.general.string = t; return .handled
+        case .ignored: return .handled
         }
     }
 
@@ -800,7 +801,6 @@ struct Bubble: View {
                 Button { copy(c) } label: { Label("Copy code \(c)", systemImage: "number") }
             case .link(let url):
                 Button { UIPasteboard.general.url = url } label: { Label("Copy link", systemImage: "link") }
-                ShareLink(item: url) { Label("Share link", systemImage: "square.and.arrow.up") }
             case .phone(let n):
                 Button { model.call(n, rememberedFor: message.addr) } label: { Label("Call \(n)", systemImage: "phone") }
                 Button { UIPasteboard.general.string = n } label: { Label("Copy \(n)", systemImage: "doc.on.doc") }

@@ -6,9 +6,6 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
 import kotlin.system.exitProcess
 
 /**
@@ -41,7 +38,6 @@ object HelperMain {
             ShellEnv.init()
             when (args.firstOrNull() ?: "serve") {
                 "probe" -> println(CallAudio.probe().toString(2))
-                "module" -> println(MagiskModule.handle(JSONObject().put("do", args.getOrNull(1) ?: "state")).toString(2))
                 "diag" -> println(Diag.full(null).toString(2))
                 "selftest" -> println(CallAudio.selfTest().toString(2))
                 "record" -> record(args[1], args[2].toInt(), args[3])
@@ -67,15 +63,7 @@ object HelperMain {
                     println("silence mode: ${CallAudio.silence.name.lowercase()}")
                     if (args.size >= 2) println(CallAudio.localCallAudio(args[1] == "on", args.getOrNull(2) == "mic", JSONArray()))
                 }
-                "net" -> { // net [data|hotspot|bt on|off] : flip a network switch, then print the state
-                    if (args.size >= 3 && args[1] == "datasub") println("data SIM ${args[2]}: ${Net.setDataSub(args[2].toInt()) ?: "ok"}")
-                    else if (args.size >= 4 && args[1] == "rat") println("slot ${args[2]} → ${args[3]}: ${Net.setRat(args[2].toInt(), args[3]) ?: "ok"}")
-                    else if (args.size >= 3) println("set ${args[1]} ${args[2]}: ${Net.set(args[1], args[2] == "on") ?: "ok"}")
-                    if (args.size >= 3) Thread.sleep(2500)
-                    println(Net.state())
-                    println(Net.dataSources())
-                }
-                "serve" -> Server(args[1].toInt(), args[2]).serveForever()
+                "serve" -> { System.err.println("serve is only available as a Shizuku user service"); exitProcess(2) }
                 else -> { System.err.println("unknown command"); exitProcess(2) }
             }
             exitProcess(0)
@@ -142,7 +130,7 @@ object HelperMain {
      * (known only to the app that launched us) never crosses the socket. Each connection authenticates on its own
      * thread with a short timeout, so nothing that merely connects can keep the app out.
      */
-    class Server(private val port: Int, private val token: String) {
+    class Server {
         @Volatile private lateinit var out: DataOutputStream
         /** The iPhone's voice on its way to the inject track (see UplinkBuffer); a new one per call. */
         @Volatile private var up = UplinkBuffer()
@@ -217,55 +205,34 @@ object HelperMain {
         /** This call's START, to open its paths again without the mode after a fall-back. */
         @Volatile private var lastStart: JSONObject? = null
 
-        @Volatile private var current: Socket? = null
+        @Volatile private var current: Chan? = null
 
         /** A SIM's foreground call changed its precise state: to the app, whenever a connection is up (protocol §6). */
         private fun reportPrecise(p: JSONObject) { info(JSONObject().put("precise", p)) }
 
-        fun serveForever() {
+        /** Starts the helper's background parts; sessions arrive through [attach] (the binder gave the app one end). */
+        fun start() {
             // Never lets a throwable escape a thread: app_process ends the whole helper on an uncaught one.
             Thread({ runCatching { PreciseCalls.ensure(::reportPrecise) } }, "precise-calls").start()
-            // Reuse the address: a just-stopped helper's connections linger in TIME_WAIT on this port.
-            val ss = ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8) }
-            ShellEnv.log("listening on 127.0.0.1:$port")
             // A helper that died mid-call would leave the phone muted for its next call: always start clean.
             CallAudio.restoreLocalCallAudio()
-            // Whether the codec can take the phone's mics out of calls (asks su once; never holds up the app's connect).
-            Thread({ CallAudio.probeCodecMic() }, "codec-mic-probe").apply { isDaemon = true }.start()
-            // At most a few connections authenticating at once, each with one 2 s deadline for the whole exchange
-            // (not per read). When all are taken the oldest is dropped, so a local app holding them open cannot lock
-            // the real app out; it can only slow its connect a little.
-            val pending = java.util.concurrent.Semaphore(4)
-            val waiting = java.util.concurrent.ConcurrentLinkedDeque<Socket>()
-            val deadlines = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "auth-deadline").apply { isDaemon = true } }
-            while (true) {
-                val s = ss.accept()
-                if (!pending.tryAcquire()) {
-                    waiting.pollFirst()?.let { runCatching { it.close() } }
-                    if (!pending.tryAcquire(500, java.util.concurrent.TimeUnit.MILLISECONDS)) { runCatching { s.close() }; continue }
+        }
+
+        /** Serves one app session on [s]; a newer session takes over the audio from an older one. */
+        fun attach(s: Chan) {
+            Thread({
+                var quit = false
+                try {
+                    quit = session(s)
+                } catch (e: Exception) {
+                    ShellEnv.log("session ended: $e")
+                } finally {
+                    // Only the session that owns the audio may stop it (a newer one may already have started).
+                    withAudio { if (current === s) { stop(CallForward.OffReason.HELPER_STOP); current = null } }
+                    runCatching { s.close() }
                 }
-                waiting.addLast(s)
-                val released = java.util.concurrent.atomic.AtomicBoolean(false)
-                val authDone = { if (released.compareAndSet(false, true)) { waiting.remove(s); pending.release() } }
-                // Claims the slot itself, so it can never close a connection that authenticated at the same moment.
-                deadlines.schedule({ if (released.compareAndSet(false, true)) { waiting.remove(s); pending.release(); runCatching { s.close() } } },
-                    2, java.util.concurrent.TimeUnit.SECONDS)
-                Thread({
-                    var quit = false
-                    try {
-                        s.tcpNoDelay = true
-                        quit = session(s, authDone)
-                    } catch (e: Exception) {
-                        ShellEnv.log("session ended: $e")
-                    } finally {
-                        // Only the session that owns the audio may stop it (a newer one may already have started).
-                        withAudio { if (current === s) { stop(CallForward.OffReason.HELPER_STOP); current = null } }
-                        runCatching { s.close() }
-                        authDone()
-                    }
-                    if (quit) exitProcess(0)
-                }, "session").start()
-            }
+                if (quit) exitProcess(0)
+            }, "session").start()
         }
 
         private inline fun <T> withAudio(f: () -> T): T { audioLock.lock(); try { return f() } finally { audioLock.unlock() } }
@@ -280,16 +247,10 @@ object HelperMain {
         }
 
         /** Returns true when the app asked us to quit. */
-        private fun session(s: Socket, authDone: () -> Unit): Boolean {
-            val input = DataInputStream(s.getInputStream().buffered())
-            val o = DataOutputStream(s.getOutputStream().buffered())
-            s.soTimeout = 2000
-            val ours = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
-            val proof = HelperAuth.helperVerify(input, o, token, ours) ?: run { ShellEnv.log("bad proof"); return false }
-            authDone()   // before PROOF: the deadline or an eviction must never close an authenticated connection
-            HelperAuth.writeProof(o, proof)
-            s.soTimeout = 0
-            // Authenticated: this connection takes over (an older one is closed and stops nothing of ours).
+        private fun session(s: Chan): Boolean {
+            val input = DataInputStream(s.input.buffered())
+            val o = DataOutputStream(s.output.buffered())
+            // This connection takes over (an older one is closed and stops nothing of ours).
             withAudio { current?.let { old -> if (old !== s) runCatching { old.close() } }; current = s; stop(); out = o }
             send(F.HELLO, JSONObject().put("pid", android.os.Process.myPid()).put("uid", android.os.Process.myUid())
                 .put("sdk", android.os.Build.VERSION.SDK_INT).put("version", VERSION).put("codecMic", CallAudio.codecMic)
@@ -323,8 +284,6 @@ object HelperMain {
                     }
                     F.SELFTEST -> { withAudio { stop() }; info(JSONObject().put("selftest", selfTest(Frames.json(payload)))) }
                     F.LOCAL -> setMicMute(Frames.json(payload))
-                    // Builds or checks the module (su, Magisk: seconds) on its own thread, never touching a call's audio.
-                    F.MODULE -> { val req = Frames.json(payload); Thread({ info(JSONObject().put("module", MagiskModule.handle(req))) }, "module").start() }
                     F.NET -> {   // {"what": "data"|"hotspot"|"bt", "on": bool} or {} to just read the state
                         val req = Frames.json(payload)
                         Thread({
