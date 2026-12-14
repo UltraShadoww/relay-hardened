@@ -44,8 +44,14 @@ jobs:
           KEY_ALIAS: ${{ secrets.TETHER_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.TETHER_KEY_PASSWORD }}
         run: |
+          # Secrets set from files can carry a trailing newline, CR or BOM: strip them.
+          clean() { printf %s "$1" | LC_ALL=C sed 's/^\xef\xbb\xbf//' | tr -d '\r\n'; }
+          KEYSTORE_PASSWORD=$(clean "$KEYSTORE_PASSWORD"); KEY_PASSWORD=$(clean "$KEY_PASSWORD"); KEY_ALIAS=$(clean "$KEY_ALIAS")
+          KEYSTORE_BASE64=$(printf %s "$KEYSTORE_BASE64" | tr -d '\r\n ')
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1 \
+              || { echo "::error::the keystore secret does not open with the password and alias secrets"; exit 1; }
             {
               echo "tether.signing.storeFile=$RUNNER_TEMP/release.jks"
               echo "tether.signing.storePassword=$KEYSTORE_PASSWORD"
