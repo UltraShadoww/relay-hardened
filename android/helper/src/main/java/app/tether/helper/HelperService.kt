@@ -19,8 +19,7 @@ class HelperService : ITetherHelper.Stub() {
         try {
             NetLock.install()
             Trace.log("network lock installed")
-            ShellEnv.init()
-            Trace.log("shell env ready")
+            // ShellEnv starts lazily on first audio use: Shizuku's starter must hand our binder back first.
             server = HelperMain.Server().also { it.start() }
             Trace.log("server started")
         } catch (t: Throwable) {

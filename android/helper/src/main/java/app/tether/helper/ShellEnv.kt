@@ -26,9 +26,11 @@ object ShellEnv {
             Looper.prepareMainLooper()
         }
         val atClass = Class.forName("android.app.ActivityThread")
-        val ctor = atClass.getDeclaredConstructor().apply { isAccessible = true }
-        val thread = ctor.newInstance()
-        atClass.getDeclaredField("sCurrentActivityThread").apply { isAccessible = true }.set(null, thread)
+        // Under Shizuku the starter already made the process's ActivityThread (systemMain): reuse it, never replace it.
+        val existing = try { atClass.getDeclaredMethod("currentActivityThread").apply { isAccessible = true }.invoke(null) } catch (t: Throwable) { null }
+        val thread = existing ?: atClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance().also {
+            atClass.getDeclaredField("sCurrentActivityThread").apply { isAccessible = true }.set(null, it)
+        }
         // Some vendor audio code asks the current ActivityThread for application info.
         try {
             val appBindDataClass = Class.forName("android.app.ActivityThread\$AppBindData")

@@ -26,17 +26,7 @@ object NetLock {
     @JvmStatic private external fun nativeInstall(): Int
 
     fun install() {
-        try {
-            System.loadLibrary("netlock")
-        } catch (e: UnsatisfiedLinkError) {
-            // Shizuku's process may not have the app's lib dir on its path: load from next to the APK instead.
-            val apk = System.getProperty("java.class.path")?.split(':')?.firstOrNull { it.endsWith(".apk") }
-                ?: throw IllegalStateException("netlock library not found: ${e.message}")
-            val abi = if (android.os.Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("arm64") == true) "arm64" else "arm"
-            val f = File(File(apk).parentFile, "lib/$abi/libnetlock.so")
-            check(f.exists()) { "netlock library missing: ${f.path} (${e.message})" }
-            System.load(f.path)
-        }
+        System.loadLibrary("netlock")   // Shizuku loads our class through the package's own class loader, which knows the lib dir
         val r = nativeInstall()
         check(r == 0) { "seccomp network lock failed: $r" }
         check(NetProbe.seccompMode() == 2) { "seccomp is not active (mode ${NetProbe.seccompMode()})" }
