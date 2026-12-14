@@ -19,7 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (sha256 repository: actions/checkout cannot)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -69,7 +74,12 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (sha256 repository: actions/checkout cannot)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
       - name: Newest Xcode
         run: |
           x=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
