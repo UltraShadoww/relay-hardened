@@ -9,6 +9,7 @@ import app.tether.TetherApp
 import app.tether.ui.NoCallAudio
 import app.tether.audio.AudioRestart
 import app.tether.audio.CallAudioReport
+import app.tether.shizuku.ShizukuHelper
 import app.tether.audio.CallForwardMemory
 import app.tether.audio.DiagStore
 import app.tether.audio.HelperBridge
@@ -810,7 +811,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
     /** The helper is started ahead of time so answering a call never waits for an ADB launch. */
     private fun keepHelperWarm() {
         if ((helper.connected || helper.tryConnect()) && !helper.isStale) return
-        if (app.tether.shizuku.ShizukuHelper.permitted() || CallRegistry.wantsAudio()) helper.kick()
+        if (ShizukuHelper.permitted() || CallRegistry.wantsAudio()) helper.kick()
     }
 
     /** GATT notification on the wake characteristic: reliably wakes a suspended iPhone app. */
@@ -1448,7 +1449,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             if (running) updateActive()
             if (changed) broadcastCalls()
             // Keep the helper alive between calls too, so answering never waits for a launch.
-            if (!helper.connected && app.tether.shizuku.ShizukuHelper.permitted()) helper.kick()
+            if (!helper.connected && ShizukuHelper.permitted()) helper.kick()
             // A call without call audio because the helper cannot start (no Wi-Fi): the phone and the clients say so.
             runCatching { checkNoCallAudio() }.onFailure { Log.w(TAG, "no-call-audio check: ${it.message}") }
         }

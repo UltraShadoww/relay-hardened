@@ -16,6 +16,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import app.tether.R
+import app.tether.shizuku.ShizukuHelper
 import app.tether.helper.MicPath
 import app.tether.link.LinkService
 
@@ -62,7 +63,7 @@ class MainActivity : Screen() {
     private fun steps(): List<Step> {
         val pm = getSystemService(PowerManager::class.java)
         val audioStep = Step(R.drawable.ic_ui_wifi, "Shizuku", "Install and start Shizuku, then grant Tether in it. Tether needs it for call audio and the hotspot switch.",
-            "Open setup", app.tether.shizuku.ShizukuHelper.permitted()) { startShizukuSetup() }
+            "Open setup", ShizukuHelper.permitted()) { startShizukuSetup() }
         return listOf(
             Step(R.drawable.ic_ui_verified_user, getString(R.string.ui_step_perms_title), getString(R.string.ui_step_perms_body),
                 getString(R.string.ui_allow), missingPerms().isEmpty()) { requestPermissions(missingPerms(), 1) },

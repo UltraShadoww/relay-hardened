@@ -20,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import app.tether.R
+import app.tether.shizuku.ShizukuHelper
 import app.tether.link.LinkLog
 import app.tether.TetherApp
 
@@ -283,7 +284,7 @@ abstract class Screen : Activity() {
             "unavailable" -> out += Problem(R.drawable.ic_ui_mic_off, getString(R.string.ui_audio_unavailable_title), getString(R.string.audio_needs_android11))
             "blocked" -> out += Problem(R.drawable.ic_ui_mic_off, getString(R.string.ui_audio_blocked_title), getString(R.string.audio_blocked))
         }
-        if (!app.tether.shizuku.ShizukuHelper.permitted()) out += Problem(R.drawable.ic_ui_mic_off, "Shizuku not ready",
+        if (!ShizukuHelper.permitted()) out += Problem(R.drawable.ic_ui_mic_off, "Shizuku not ready",
             "Call audio and hotspot need Shizuku running with Tether granted.", "Set up") { startShizukuSetup() }
         // A call-forwarding mode that may be left on with nothing able to switch it off.
         if (app.hub.audio.callFwdNotice && !helperRunning()) out += Problem(R.drawable.ic_ui_warning, getString(R.string.ui_callfwd_title), getString(R.string.ui_callfwd_body))
@@ -296,7 +297,7 @@ abstract class Screen : Activity() {
 
     protected fun helperRunning() = app.hub.audio.helperStatus().optString("state") == "running"
 
-    protected fun wirelessDebuggingDone() = app.tether.shizuku.ShizukuHelper.permitted()
+    protected fun wirelessDebuggingDone() = ShizukuHelper.permitted()
 
     protected fun startShizukuSetup() { startActivity(Intent(this, ShizukuActivity::class.java)) }
 
