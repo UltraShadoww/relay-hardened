@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - name: Checkout (sha256 repository: actions/checkout cannot)
+      - name: Checkout (sha256 repo, manual)
         run: |
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/$GITHUB_REPOSITORY"
@@ -74,7 +74,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - name: Checkout (sha256 repository: actions/checkout cannot)
+      - name: Checkout (sha256 repo, manual)
         run: |
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/$GITHUB_REPOSITORY"
