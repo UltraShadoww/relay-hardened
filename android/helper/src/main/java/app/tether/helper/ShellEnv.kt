@@ -19,18 +19,30 @@ object ShellEnv {
 
     @Volatile private var ctx: Context? = null
 
+    /**
+     * Builds the shell identity exactly as the original helper did (a fresh ActivityThread of our own). It must run on the
+     * main thread: ActivityThread's handler needs that looper. Any other thread posts the work there and waits.
+     */
     fun init() {
+        if (ctx != null) return
+        val main = Looper.getMainLooper()
+        if (main == null || Looper.myLooper() == main) { initOnMain(); return }
+        var err: Throwable? = null
+        val done = java.util.concurrent.CountDownLatch(1)
+        android.os.Handler(main).post { try { initOnMain() } catch (t: Throwable) { err = t } finally { done.countDown() } }
+        check(done.await(15, java.util.concurrent.TimeUnit.SECONDS)) { "shell environment did not start" }
+        err?.let { throw it }
+    }
+
+    @Synchronized private fun initOnMain() {
         if (ctx != null) return
         if (Looper.getMainLooper() == null) {
             @Suppress("DEPRECATION")
             Looper.prepareMainLooper()
         }
         val atClass = Class.forName("android.app.ActivityThread")
-        // Under Shizuku the starter already made the process's ActivityThread (systemMain): reuse it, never replace it.
-        val existing = try { atClass.getDeclaredMethod("currentActivityThread").apply { isAccessible = true }.invoke(null) } catch (t: Throwable) { null }
-        val thread = existing ?: atClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance().also {
-            atClass.getDeclaredField("sCurrentActivityThread").apply { isAccessible = true }.set(null, it)
-        }
+        val thread = atClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        atClass.getDeclaredField("sCurrentActivityThread").apply { isAccessible = true }.set(null, thread)
         // Some vendor audio code asks the current ActivityThread for application info.
         try {
             val appBindDataClass = Class.forName("android.app.ActivityThread\$AppBindData")

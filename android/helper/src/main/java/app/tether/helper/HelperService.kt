@@ -11,6 +11,7 @@ import kotlin.system.exitProcess
 class HelperService : ITetherHelper.Stub() {
     private var server: HelperMain.Server? = null
     private var lockError: String = ""
+    private val envStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Fail closed: if the network lock cannot be installed nothing else is started; only lockError() answers, so the app can say why.
     init {
@@ -32,6 +33,8 @@ class HelperService : ITetherHelper.Stub() {
 
     override fun openChannel(): ParcelFileDescriptor {
         locked()
+        // Shizuku has handed our binder back by now: build the shell identity once, early, before any audio stream is opened.
+        if (envStarted.compareAndSet(false, true)) Thread({ runCatching { ShellEnv.init() } }, "shell-env").start()
         val pair = ParcelFileDescriptor.createSocketPair()
         server!!.attach(Chan(pair[0]))
         return pair[1]
